@@ -367,6 +367,7 @@ html.printing #printArea .receipt-inner table.items td{border:1px solid #000!imp
 .receipt-inner table.items col.col-qty,.receipt-inner table.items .col-qty{width:12%;text-align:center;white-space:nowrap;font-size:8pt}
 .receipt-inner table.items col.col-num,.receipt-inner table.items .col-num{width:21%;text-align:center;font-size:8pt}
 .receipt-inner table.items .tot-row td{font-weight:800;font-size:9pt;text-align:right}
+.receipt-inner table.items tr.sec-head td{text-align:center;font-weight:800;font-size:9.5pt;padding:3px 2px;border-top:2px solid #000!important;border-bottom:2px solid #000!important}
 .print-nudge{margin-top:14px;padding:10px 12px;background:#141414;border:1px solid #2c2c2c;border-radius:14px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .print-nudge .lbl{flex:1 1 100%;font-size:12px;color:#b5b5b5}
 .print-nudge .row{display:flex;align-items:center;gap:8px}
@@ -2702,6 +2703,49 @@ async function settleInvoice(no){
     if(document.getElementById('invPanel')?.classList.contains('open')) await renderInvoice();
   }catch(e){ console.error(e); toast('تسویه ناموفق بود'); }
 }
+function receiptSectionOf(it){
+  // رستوران / کافه: item_id is "sk|cat|item" (cold drinks shown inside the restaurant
+  // menu keep their cafe id "c|2|.."); fallback: look the name up in SECTIONS.
+  if(isManualItem(it)) return 'x';
+  const id=String((it && (it.item_id!=null?it.item_id:it.id)) || '');
+  const sk=id.split('|')[0];
+  if(sk==='r' || sk==='c') return sk;
+  const nm=String(it && it.name || '').trim();
+  if(nm){
+    const found=new Set();
+    Object.keys(SECTIONS||{}).forEach(k=>{
+      ((SECTIONS[k]&&SECTIONS[k].menu)||[]).forEach(c=>{
+        (c.items||[]).forEach(x=>{ if(String(x.name||'').trim()===nm) found.add(k); });
+      });
+    });
+    if(found.size===1) return [...found][0];
+  }
+  return 'x';
+}
+function receiptGroupedRowsHTML(list, rowHTML){
+  // list: [{it, qty, line}] in invoice order. Groups: رستوران, کافه, then سایر (manual / unknown).
+  const groups={r:[], c:[], x:[]};
+  list.forEach(e=>groups[receiptSectionOf(e.it)].push(e));
+  const titles={r:'رستوران', c:'کافه', x:'سایر'};
+  let n=0, out='';
+  ['r','c','x'].forEach(g=>{
+    if(!groups[g].length) return;
+    out+=`<tr class="sec-head"><td colspan="5">${titles[g]}</td></tr>`;
+    groups[g].forEach(e=>{ n++; out+=rowHTML(e, n); });
+  });
+  return out;
+}
+function receiptItemRowHTML(it, qty, line, n){
+  const noPrice=it.has_price===false||(!it.unit_price&&!it.has_price);
+  const name=escHtml(it.name||'')+(noPrice?' <small>بدون قیمت</small>':'');
+  return `<tr>
+      <td class="col-row">${toFa(n)}</td>
+      <td class="col-name">${name}</td>
+      <td class="col-qty">${toFa(qty)}</td>
+      <td class="col-num">${it.unit_price?fmtPrice(it.unit_price):'—'}</td>
+      <td class="col-num">${fmtPrice(line)}</td>
+    </tr>`;
+}
 function receiptTotalRows(inv, items){
   const sub=invoiceSubtotal(inv, items);
   const disc=invoiceDiscount(inv);
@@ -2716,17 +2760,7 @@ function receiptTotalRows(inv, items){
 function receiptHTML(inv, items, report, mode){
   const si=settleInfo(inv, items);
   if(si && mode==='extra' && si.hasNew) return receiptSettledHTML(inv, items, si);
-  const rows=(items||[]).map((it,i)=>{
-    const noPrice=it.has_price===false||(!it.unit_price&&!it.has_price);
-    const name=escHtml(it.name||'')+(noPrice?' <small>بدون قیمت</small>':'');
-    return `<tr>
-      <td class="col-row">${toFa(i+1)}</td>
-      <td class="col-name">${name}</td>
-      <td class="col-qty">${toFa(it.qty)}</td>
-      <td class="col-num">${it.unit_price?fmtPrice(it.unit_price):'—'}</td>
-      <td class="col-num">${fmtPrice(it.line_total)}</td>
-    </tr>`;
-  }).join('');
+  const rows=receiptGroupedRowsHTML((items||[]).map(it=>({it, qty:it.qty, line:it.line_total})), (e,n)=>receiptItemRowHTML(e.it, e.qty, e.line, n));
   return `<div class="receipt-inner">
     <h1>رستوران اسمی</h1>
     <div class="c sub">فاکتور فروش</div>
@@ -2765,18 +2799,7 @@ function receiptSettledHTML(inv, items, si){
   si.split.forEach(x=>{
     if(x.newQty>0) rowsData.push({it:x.it, qty:x.newQty, line:(Number(x.it.unit_price)||0)*x.newQty});
   });
-  const rows=rowsData.map((r,i)=>{
-    const it=r.it;
-    const noPrice=it.has_price===false||(!it.unit_price&&!it.has_price);
-    const name=escHtml(it.name||'')+(noPrice?' <small>بدون قیمت</small>':'');
-    return `<tr>
-      <td class="col-row">${toFa(i+1)}</td>
-      <td class="col-name">${name}</td>
-      <td class="col-qty">${toFa(r.qty)}</td>
-      <td class="col-num">${it.unit_price?fmtPrice(it.unit_price):'—'}</td>
-      <td class="col-num">${fmtPrice(r.line)}</td>
-    </tr>`;
-  }).join('');
+  const rows=receiptGroupedRowsHTML(rowsData, (e,n)=>receiptItemRowHTML(e.it, e.qty, e.line, n));
   const sumRows=`<tr class="tot-row tot-sub"><td colspan="5">جمع فاکتور اصلی: ${fmtPrice(si.paid)} تومان</td></tr>
         <tr class="tot-row"><td colspan="5">${si.remain<0?'اضافه پرداخت':'جمع الحاقی'}: ${fmtPrice(Math.abs(si.remain))} تومان</td></tr>`;
   return `<div class="receipt-inner">
